@@ -610,6 +610,7 @@ namespace SyncAppCommon.Helpers
 
             return transactions.Select(x => new Transaction
             {
+                Id = ParseNullableId(x.Id),
                 Amount = x.AmountSet?.ShopMoney?.Amount,
                 CreatedAt = x.CreatedAt?.ToLocalTime(),
                 Gateway = x.Gateway,
@@ -863,6 +864,7 @@ namespace SyncAppCommon.Helpers
 
             return connection.Nodes.Select(x => new Transaction
             {
+                Id = ParseNullableId(x.Id),
                 Amount = x.AmountSet?.ShopMoney?.Amount,
                 CreatedAt = x.CreatedAt?.ToLocalTime(),
                 Gateway = x.Gateway,

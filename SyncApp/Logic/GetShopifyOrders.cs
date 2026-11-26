@@ -20,12 +20,14 @@ namespace SyncAppEntities.Logic
         private string _storeUrl;
         private string _apiSecret;
         private readonly ShopifyAppContext _context;
+        private readonly ManualTransactionsHelper _manualTransactionsHelper;
 
         public GetShopifyOrders(string storeUrl, string apiSecret, ShopifyAppContext context)
         {
             _storeUrl = storeUrl;
             _apiSecret = apiSecret;
             _context = context;
+            _manualTransactionsHelper = new ManualTransactionsHelper();
         }
 
         private Configrations Config
@@ -139,8 +141,18 @@ namespace SyncAppEntities.Logic
 
             foreach (var order in OrdersHasRefunds)
             {
-                var targetRefunds = order.Refunds.Where(a => a.CreatedAt.GetValueOrDefault().Date >= dateFrom &&
-                    a.CreatedAt.GetValueOrDefault().Date <= dateTo).ToList();
+                List<ManualTransaction> manualTransactions = null;
+                if (order.Refunds.Any(IsFailedRefund))
+                {
+                    manualTransactions = _manualTransactionsHelper.GetManualTransactions(order.Metafields, "manual_transactions", order.OrderNumber);
+                }
+
+                var refundReportDates = order.Refunds.ToDictionary(r => r, r => GetRefundDate(r, manualTransactions));
+
+                var targetRefunds = order.Refunds.Where(a => refundReportDates[a].HasValue &&
+                    refundReportDates[a].Value.Date >= dateFrom &&
+                    refundReportDates[a].Value.Date <= dateTo).ToList();
+
                 var storeCreditValue = new MetaFieldStoreCredit();
                 if (targetRefunds.Count > 0)
                 {
@@ -197,7 +209,7 @@ namespace SyncAppEntities.Logic
                         }
                     }
 
-                    orderToReturn.CreatedAt = refund.CreatedAt;
+                    orderToReturn.CreatedAt = refundReportDates[refund];
 
                     orderToReturn.TaxesIncluded = false;
 
@@ -255,6 +267,50 @@ namespace SyncAppEntities.Logic
             refundedOrders.Orders = ordersToReturn.ToList();
 
             return refundedOrders;
+        }
+
+        /// <summary>
+        /// A refund is failed when its gateway transaction(s) failed and none succeeded.
+        /// Refunds without transactions (e.g. store credit) are not considered failed.
+        /// </summary>
+        private static bool IsFailedRefund(Refund refund)
+        {
+            var transactions = refund.Transactions ?? Enumerable.Empty<Transaction>();
+
+            return transactions.Any(t => t.Status == "failure" || t.Status == "error") &&
+                   !transactions.Any(t => t.Status == "success");
+        }
+
+        /// <summary>
+        /// Returns the date the refund should be reported on:
+        /// - normal refund: the refund's creation date;
+        /// - failed refund with a matching manual transaction (failed_transaction_id = refund transaction id):
+        ///   the manual transaction's date;
+        /// - failed refund without a match: the refund's creation date (the failed refund is not reported).
+        /// </summary>
+        private static DateTimeOffset? GetRefundDate(Refund refund, List<ManualTransaction> manualTransactions)
+        {
+            if (!IsFailedRefund(refund))
+            {
+                return refund.CreatedAt;
+            }
+
+            var refundTransactionIds = refund.Transactions
+                .Where(t => t.Id.HasValue)
+                .Select(t => t.Id.Value)
+                .ToHashSet();
+
+            var manualTransaction = manualTransactions?
+                .Where(mt => refundTransactionIds.Contains(mt.FailedTransactionId))
+                .OrderBy(mt => mt.CreatedAt)
+                .FirstOrDefault();
+
+            if (manualTransaction == null)
+            {
+                return refund.CreatedAt;
+            }
+
+            return new DateTimeOffset(manualTransaction.CreatedAt).ToLocalTime();
         }
 
         public async Task<List<Order>> GetRefundedOrdersByFiltersAsync(DateTime dateFrom, DateTime dateTo)
