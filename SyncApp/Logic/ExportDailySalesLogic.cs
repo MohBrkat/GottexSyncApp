@@ -494,9 +494,7 @@ namespace SyncAppEntities.Logic
                     // Sum actual refunded transactions
                     if (refund.Transactions != null)
                     {
-                        totalRefundedAmount += refund.Transactions
-                            .Where(t => t.Kind == "refund" && t.Status == "success")
-                            .Sum(t => t.Amount ?? 0);
+                        totalRefundedAmount = GetTotalRefundedAmount(manualTransactions, totalRefundedAmount, refund);
                     }
 
                     // Collect item-level subtotals
@@ -843,6 +841,26 @@ namespace SyncAppEntities.Logic
                     warehouseCode);
                 }
             }
+        }
+
+        private decimal GetTotalRefundedAmount(List<ManualTransaction> manualTransactions, decimal totalRefundedAmount, Refund refund)
+        {
+            var successfulAmount = refund.Transactions
+                .Where(t => t.Kind == "refund" && t.Status == "success")
+                .Sum(t => t.Amount ?? 0);
+
+            // Failed refund transactions that were completed manually (manual_transactions metafield)
+            var failedTransactionIds = refund.Transactions
+                .Where(t => t.Kind == "refund" && (t.Status == "failure" || t.Status == "error") && t.Id.HasValue)
+                .Select(t => t.Id.Value)
+                .ToHashSet();
+
+            var manualAmount = manualTransactions?
+                .Where(mt => failedTransactionIds.Contains(mt.FailedTransactionId))
+                .Sum(mt => mt.Amount) ?? 0;
+
+            totalRefundedAmount += successfulAmount + manualAmount;
+            return totalRefundedAmount;
         }
 
         private string GetWarehouseCodeByLocationId(long? locationId)
